@@ -1,0 +1,63 @@
+name: Shared test
+on:
+  workflow_call:
+    inputs:
+      needs_api:
+        description: Start api-test first, so the tests can call it
+        type: boolean
+        default: false
+    secrets:
+      READ_TOKEN:
+        description: Reads the private repos this one depends on
+        required: false
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo
+      - name: Check READ_TOKEN
+        if: inputs.needs_api || hashFiles('repo/pins.json') != ''
+        env:
+          READ_TOKEN: ${{ secrets.READ_TOKEN }}
+        run: |
+          if [ -z "$READ_TOKEN" ]; then
+            echo "::error::Add the READ_TOKEN secret to this repo, then re-run this job."
+            exit 1
+          fi
+      - name: Get api-test
+        if: inputs.needs_api
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/api-test
+          token: ${{ secrets.READ_TOKEN }}
+          persist-credentials: false
+          path: api
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Start api-test
+        if: inputs.needs_api
+        working-directory: api
+        env:
+          READ_TOKEN: ${{ secrets.READ_TOKEN }}
+        run: |
+          python fetch.py
+          unset READ_TOKEN
+          export ADMIN_TOKEN="$(openssl rand -hex 16)"
+          echo "ADMIN_TOKEN=$ADMIN_TOKEN" >> "$GITHUB_ENV"
+          nohup python server.py > api.log 2>&1 &
+          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8000/health
+      - name: Download pinned releases
+        if: hashFiles('repo/pins.json') != ''
+        working-directory: repo
+        env:
+          READ_TOKEN: ${{ secrets.READ_TOKEN }}
+        run: python fetch.py
+      - name: Run tests
+        working-directory: repo
+        run: python -m unittest discover -s tests -v
